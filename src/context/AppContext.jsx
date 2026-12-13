@@ -1,22 +1,18 @@
-import React, { createContext, useContext, useMemo, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import { useLocalStorage } from '../hooks/useLocalStorage.js';
+import { fetchClinicMetadata } from '../services/api.js';
 import {
-  INITIAL_DOCTORS,
-  INITIAL_PATIENTS,
-  INITIAL_APPOINTMENTS,
-  INITIAL_PRESCRIPTIONS,
-  INITIAL_FOLLOW_UPS,
-  INITIAL_MESSAGES,
-  INITIAL_CONVERSATIONS
+  INITIAL_DOCTORS, INITIAL_PATIENTS, INITIAL_APPOINTMENTS,
+  INITIAL_PRESCRIPTIONS, INITIAL_FOLLOW_UPS, INITIAL_MESSAGES, INITIAL_CONVERSATIONS
 } from '../data/initialData.js';
 
 const AppContext = createContext(undefined);
+const DEFAULT_AVATAR = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=300&auto=format&fit=crop&q=80';
 
 export const AppProvider = ({ children }) => {
   const [role, setRole] = useLocalStorage('meditrack_v2026_role', 'receptionist');
   const [currentDoctorId, setCurrentDoctorId] = useLocalStorage('meditrack_v2026_doctor_id', 'doc-1');
   const [currentPatientId, setCurrentPatientId] = useLocalStorage('meditrack_v2026_patient_id', 'pat-1');
-
   const [doctors, setDoctors] = useLocalStorage('meditrack_v2026_doctors', INITIAL_DOCTORS);
   const [patients, setPatients] = useLocalStorage('meditrack_v2026_patients', INITIAL_PATIENTS);
   const [appointments, setAppointments] = useLocalStorage('meditrack_v2026_appointments', INITIAL_APPOINTMENTS);
@@ -24,319 +20,110 @@ export const AppProvider = ({ children }) => {
   const [followUps, setFollowUps] = useLocalStorage('meditrack_v2026_followups', INITIAL_FOLLOW_UPS);
   const [messages, setMessages] = useLocalStorage('meditrack_v2026_messages', INITIAL_MESSAGES);
   const [conversations, setConversations] = useLocalStorage('meditrack_v2026_conversations', INITIAL_CONVERSATIONS);
-
   const [searchQuery, setSearchQuery] = useLocalStorage('meditrack_v2026_search', '');
   const [repeatPrescriptionData, setRepeatPrescriptionData] = useLocalStorage('meditrack_v2026_repeat_rx', null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
 
-  // Active Doctor / Patient objects
-  const currentDoctor = useMemo(() => {
-    return doctors.find(d => d.id === currentDoctorId) || doctors[0];
-  }, [doctors, currentDoctorId]);
+  const syncClinicData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      await fetchClinicMetadata();
+    } catch (err) {
+      setError(err.message || 'Unable to sync clinic metadata');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-  const currentPatient = useMemo(() => {
-    return patients.find(p => p.id === currentPatientId) || patients[0];
-  }, [patients, currentPatientId]);
+  useEffect(() => { syncClinicData(); }, [syncClinicData]);
 
-  // Derived Active Queue:
-  // "completed appointments should be removed from the queue when marked completed"
-  const activeQueue = useMemo(() => {
-    return appointments
-      .filter(apt => apt.status !== 'Completed' && apt.status !== 'Cancelled')
-      .sort((a, b) => a.queueNumber - b.queueNumber);
-  }, [appointments]);
+  const currentDoctor = useMemo(() => doctors.find(d => d.id === currentDoctorId) || doctors[0], [doctors, currentDoctorId]);
+  const currentPatient = useMemo(() => patients.find(p => p.id === currentPatientId) || patients[0], [patients, currentPatientId]);
+  const activeQueue = useMemo(() => appointments.filter(a => a.status !== 'Completed' && a.status !== 'Cancelled').sort((a, b) => a.queueNumber - b.queueNumber), [appointments]);
+  const completedAppointments = useMemo(() => appointments.filter(a => a.status === 'Completed').sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)), [appointments]);
 
-  const completedAppointments = useMemo(() => {
-    return appointments
-      .filter(apt => apt.status === 'Completed')
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [appointments]);
-
-  // Appointment creation
-  const addAppointment = useCallback((bookingData) => {
-    const doctor = doctors.find(d => d.id === bookingData.doctorId) || doctors[0];
-    const newQueueNum = appointments.length + 1;
-    const newId = `apt-${Date.now()}`;
-
-    const newAppointment = {
-      id: newId,
-      queueNumber: newQueueNum,
-      patientId: bookingData.patientId,
-      patientName: bookingData.patientName,
-      doctorId: doctor.id,
-      doctorName: doctor.name,
-      doctorSpecialty: doctor.specialty,
-      date: bookingData.date,
-      time: bookingData.time,
-      consultationType: bookingData.consultationType,
-      symptoms: bookingData.symptoms,
-      status: 'Scheduled',
-      notes: bookingData.notes || '',
-      createdAt: new Date().toISOString()
-    };
-
-    setAppointments(prev => [...prev, newAppointment]);
-    return newAppointment;
+  const addAppointment = useCallback((data) => {
+    const doc = doctors.find(d => d.id === data.doctorId) || doctors[0];
+    const item = { ...data, id: `apt-${Date.now()}`, queueNumber: appointments.length + 1, doctorId: doc.id, doctorName: doc.name, doctorSpecialty: doc.specialty, status: 'Scheduled', notes: data.notes || '', createdAt: new Date().toISOString() };
+    setAppointments(prev => [...prev, item]);
+    return item;
   }, [doctors, appointments.length, setAppointments]);
 
-  // Status updating:
-  // "the receptionist should be able to select or change the status of an appointment or consultation"
-  // "completed appointments should be removed from the queue when marked completed"
-  const updateAppointmentStatus = useCallback((appointmentId, newStatus) => {
-    setAppointments(prev =>
-      prev.map(apt => {
-        if (apt.id === appointmentId) {
-          return {
-            ...apt,
-            status: newStatus
-          };
-        }
-        return apt;
-      })
-    );
-  }, [setAppointments]);
+  const updateAppointmentStatus = useCallback((id, status) => setAppointments(prev => prev.map(a => (a.id === id ? { ...a, status } : a))), [setAppointments]);
+  const cancelAppointment = useCallback((id) => updateAppointmentStatus(id, 'Cancelled'), [updateAppointmentStatus]);
 
-  const cancelAppointment = useCallback((appointmentId) => {
-    updateAppointmentStatus(appointmentId, 'Cancelled');
-  }, [updateAppointmentStatus]);
-
-  // Prescription creation
-  const addPrescription = useCallback((prescriptionData) => {
-    const doctor = doctors.find(d => d.id === prescriptionData.doctorId) || currentDoctor || doctors[0];
-    const patient = patients.find(p => p.id === prescriptionData.patientId) || patients[0];
-    const newId = `rx-${Date.now()}`;
-
-    const newPrescription = {
-      id: newId,
-      appointmentId: prescriptionData.appointmentId,
-      patientId: patient.id,
-      patientName: patient.name,
-      patientAge: patient.age,
-      patientAllergies: patient.allergies || ['None known'],
-      doctorId: doctor.id,
-      doctorName: doctor.name,
-      doctorSpecialty: doctor.specialty,
-      doctorQualification: doctor.qualification,
-      date: new Date().toISOString().split('T')[0],
-      symptoms: prescriptionData.symptoms,
-      diagnosis: prescriptionData.diagnosis,
-      notes: prescriptionData.notes || '',
-      medicines: prescriptionData.medicines,
-      followUpDate: prescriptionData.followUpDate,
-      createdAt: new Date().toISOString()
-    };
-
-    setPrescriptions(prev => [newPrescription, ...prev]);
-
-    // If a follow-up date was set, automatically create follow-up item
-    if (prescriptionData.followUpDate) {
-      const newFollowUp = {
-        id: `fup-${Date.now()}`,
-        patientId: patient.id,
-        patientName: patient.name,
-        doctorId: doctor.id,
-        doctorName: doctor.name,
-        doctorSpecialty: doctor.specialty,
-        dueDate: prescriptionData.followUpDate,
-        diagnosis: prescriptionData.diagnosis,
-        notes: `Follow-up review for prescription #${newId}`,
-        status: 'Pending',
-        contact: patient.contact
-      };
-      setFollowUps(prev => [newFollowUp, ...prev]);
+  const addPrescription = useCallback((data) => {
+    const doc = doctors.find(d => d.id === data.doctorId) || currentDoctor || doctors[0];
+    const pat = patients.find(p => p.id === data.patientId) || patients[0];
+    const id = `rx-${Date.now()}`;
+    const rx = { ...data, id, patientId: pat.id, patientName: pat.name, patientAge: pat.age, patientAllergies: pat.allergies || ['None known'], doctorId: doc.id, doctorName: doc.name, doctorSpecialty: doc.specialty, doctorQualification: doc.qualification, date: new Date().toISOString().split('T')[0], notes: data.notes || '', createdAt: new Date().toISOString() };
+    setPrescriptions(prev => [rx, ...prev]);
+    if (data.followUpDate) {
+      setFollowUps(prev => [{ id: `fup-${Date.now()}`, patientId: pat.id, patientName: pat.name, doctorId: doc.id, doctorName: doc.name, doctorSpecialty: doc.specialty, dueDate: data.followUpDate, diagnosis: data.diagnosis, notes: `Follow-up for #${id}`, status: 'Pending', contact: pat.contact }, ...prev]);
     }
-
-    return newPrescription;
+    return rx;
   }, [doctors, currentDoctor, patients, setPrescriptions, setFollowUps]);
 
-  // Follow-Up items
-  const addFollowUp = useCallback((followUpData) => {
-    const newId = `fup-${Date.now()}`;
-    const newFollowUp = {
-      id: newId,
-      ...followUpData,
-      status: 'Pending'
-    };
-    setFollowUps(prev => [newFollowUp, ...prev]);
-    return newFollowUp;
+  const addFollowUp = useCallback((data) => {
+    const item = { id: `fup-${Date.now()}`, ...data, status: 'Pending' };
+    setFollowUps(prev => [item, ...prev]);
+    return item;
   }, [setFollowUps]);
 
-  const updateFollowUpStatus = useCallback((followUpId, status) => {
-    setFollowUps(prev =>
-      prev.map(f => (f.id === followUpId ? { ...f, status } : f))
-    );
-  }, [setFollowUps]);
+  const updateFollowUpStatus = useCallback((id, status) => setFollowUps(prev => prev.map(f => (f.id === id ? { ...f, status } : f))), [setFollowUps]);
+  const addPatient = useCallback((data) => { const item = { ...data, id: `pat-${Date.now()}`, avatar: data.avatar || DEFAULT_AVATAR, lastVisit: new Date().toISOString().split('T')[0] }; setPatients(prev => [...prev, item]); return item; }, [setPatients]);
+  const addDoctor = useCallback((data) => { const item = { ...data, id: `doc-${Date.now()}`, avatar: data.avatar || DEFAULT_AVATAR, rating: 5.0, reviewCount: 1 }; setDoctors(prev => [...prev, item]); return item; }, [setDoctors]);
+  const updateDoctorDutyStatus = useCallback((id, dutyStatus) => setDoctors(prev => prev.map(d => (d.id === id ? { ...d, dutyStatus } : d))), [setDoctors]);
 
-  // Patient creation
-  const addPatient = useCallback((patientData) => {
-    const newId = `pat-${Date.now()}`;
-    const newPatient = {
-      id: newId,
-      ...patientData,
-      avatar: patientData.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=300&auto=format&fit=crop&q=80',
-      lastVisit: new Date().toISOString().split('T')[0]
-    };
-    setPatients(prev => [...prev, newPatient]);
-    return newPatient;
-  }, [setPatients]);
-
-  // Doctor creation
-  const addDoctor = useCallback((doctorData) => {
-    const newId = `doc-${Date.now()}`;
-    const newDoctor = {
-      id: newId,
-      ...doctorData,
-      avatar: doctorData.avatar || 'https://images.unsplash.com/photo-1594824813589-4081c7e997a6?w=300&auto=format&fit=crop&q=80',
-      rating: 5.0,
-      reviewCount: 1
-    };
-    setDoctors(prev => [...prev, newDoctor]);
-    return newDoctor;
-  }, [setDoctors]);
-
-  const updateDoctorDutyStatus = useCallback((doctorId, dutyStatus) => {
-    setDoctors(prev =>
-      prev.map(d => (d.id === doctorId ? { ...d, dutyStatus } : d))
-    );
-  }, [setDoctors]);
-
-  // Messages
   const sendMessage = useCallback((arg1, arg2, arg3) => {
-    let recipientId, text, isDoctorNote = false;
-    if (typeof arg1 === 'object' && arg1 !== null) {
-      recipientId = arg1.recipientId || arg1.receiverId;
-      text = arg1.text || arg1.content || '';
-      isDoctorNote = Boolean(arg1.isDoctorNote);
-    } else {
-      recipientId = arg1;
-      text = arg2 || '';
-      isDoctorNote = Boolean(arg3);
-    }
-
+    const isObj = typeof arg1 === 'object' && arg1 !== null;
+    const recipientId = isObj ? (arg1.recipientId || arg1.receiverId) : arg1;
+    const text = isObj ? (arg1.text || arg1.content || '') : (arg2 || '');
     const sender = role === 'doctor' ? currentDoctor : currentPatient;
-    const newMsg = {
-      id: `msg-${Date.now()}`,
-      senderId: sender?.id || 'unknown',
-      senderName: sender?.name || 'User',
-      senderRole: role,
-      recipientId,
-      receiverId: recipientId,
-      text,
-      content: text,
-      timestamp: new Date().toISOString(),
-      isDoctorNote
-    };
-    setMessages(prev => [...prev, newMsg]);
-    return newMsg;
+    const msg = { id: `msg-${Date.now()}`, senderId: sender?.id || 'unknown', senderName: sender?.name || 'User', senderRole: role, recipientId, receiverId: recipientId, text, content: text, timestamp: new Date().toISOString(), isDoctorNote: isObj ? Boolean(arg1.isDoctorNote) : Boolean(arg3) };
+    setMessages(prev => [...prev, msg]);
+    return msg;
   }, [role, currentDoctor, currentPatient, setMessages]);
 
-  // Reset to demo data
   const resetToDemoData = useCallback(() => {
-    setDoctors(INITIAL_DOCTORS);
-    setPatients(INITIAL_PATIENTS);
-    setAppointments(INITIAL_APPOINTMENTS);
-    setPrescriptions(INITIAL_PRESCRIPTIONS);
-    setFollowUps(INITIAL_FOLLOW_UPS);
-    setMessages(INITIAL_MESSAGES);
-    setConversations(INITIAL_CONVERSATIONS);
-    setRole('receptionist');
-    setCurrentDoctorId('doc-1');
-    setCurrentPatientId('pat-1');
-    setSearchQuery('');
-    setRepeatPrescriptionData(null);
-  }, [
-    setDoctors,
-    setPatients,
-    setAppointments,
-    setPrescriptions,
-    setFollowUps,
-    setMessages,
-    setConversations,
-    setRole,
-    setCurrentDoctorId,
-    setCurrentPatientId,
-    setSearchQuery,
-    setRepeatPrescriptionData
-  ]);
+    setDoctors(INITIAL_DOCTORS); setPatients(INITIAL_PATIENTS); setAppointments(INITIAL_APPOINTMENTS);
+    setPrescriptions(INITIAL_PRESCRIPTIONS); setFollowUps(INITIAL_FOLLOW_UPS); setMessages(INITIAL_MESSAGES);
+    setConversations(INITIAL_CONVERSATIONS); setRole('receptionist'); setCurrentDoctorId('doc-1');
+    setCurrentPatientId('pat-1'); setSearchQuery(''); setRepeatPrescriptionData(null);
+  }, [setDoctors, setPatients, setAppointments, setPrescriptions, setFollowUps, setMessages, setConversations, setRole, setCurrentDoctorId, setCurrentPatientId, setSearchQuery, setRepeatPrescriptionData]);
 
-  // Export JSON
-  const exportJsonData = useCallback(() => {
-    const data = {
-      doctors,
-      patients,
-      appointments,
-      prescriptions,
-      followUps,
-      messages,
-      exportedAt: new Date().toISOString(),
-      version: '2026.08.17-js'
-    };
-    return JSON.stringify(data, null, 2);
-  }, [doctors, patients, appointments, prescriptions, followUps, messages]);
+  const exportJsonData = useCallback(() => JSON.stringify({ doctors, patients, appointments, prescriptions, followUps, messages, exportedAt: new Date().toISOString() }, null, 2), [doctors, patients, appointments, prescriptions, followUps, messages]);
 
-  // Import JSON
   const importJsonData = useCallback((jsonString) => {
     try {
-      const parsed = JSON.parse(jsonString);
-      if (parsed.doctors && Array.isArray(parsed.doctors)) setDoctors(parsed.doctors);
-      if (parsed.patients && Array.isArray(parsed.patients)) setPatients(parsed.patients);
-      if (parsed.appointments && Array.isArray(parsed.appointments)) setAppointments(parsed.appointments);
-      if (parsed.prescriptions && Array.isArray(parsed.prescriptions)) setPrescriptions(parsed.prescriptions);
-      if (parsed.followUps && Array.isArray(parsed.followUps)) setFollowUps(parsed.followUps);
-      if (parsed.messages && Array.isArray(parsed.messages)) setMessages(parsed.messages);
-      return { success: true, message: 'MediTrack clinic dataset restored successfully!' };
+      const p = JSON.parse(jsonString);
+      if (Array.isArray(p.doctors)) setDoctors(p.doctors);
+      if (Array.isArray(p.patients)) setPatients(p.patients);
+      if (Array.isArray(p.appointments)) setAppointments(p.appointments);
+      if (Array.isArray(p.prescriptions)) setPrescriptions(p.prescriptions);
+      if (Array.isArray(p.followUps)) setFollowUps(p.followUps);
+      if (Array.isArray(p.messages)) setMessages(p.messages);
+      return { success: true, message: 'Clinic dataset restored.' };
     } catch (e) {
-      return { success: false, message: 'Invalid JSON file: ' + (e?.message || 'Parse error') };
+      return { success: false, message: `Invalid JSON: ${e.message}` };
     }
   }, [setDoctors, setPatients, setAppointments, setPrescriptions, setFollowUps, setMessages]);
 
   const value = {
-    role,
-    setRole,
-    currentDoctor,
-    currentDoctorId,
-    setCurrentDoctorId,
-    currentPatient,
-    currentPatientId,
-    setCurrentPatientId,
-    doctors,
-    patients,
-    appointments,
-    activeQueue,
-    completedAppointments,
-    prescriptions,
-    followUps,
-    messages,
-    conversations,
-    searchQuery,
-    setSearchQuery,
-    repeatPrescriptionData,
-    setRepeatPrescriptionData,
-    addAppointment,
-    updateAppointmentStatus,
-    cancelAppointment,
-    addPrescription,
-    addFollowUp,
-    updateFollowUpStatus,
-    addPatient,
-    addDoctor,
-    setDoctors,
-    updateDoctorDutyStatus,
-    sendMessage,
-    resetToDemoData,
-    resetToDefault: resetToDemoData,
-    importJsonData,
-    importData: importJsonData,
-    exportJsonData,
-    exportData: exportJsonData
+    role, setRole, currentDoctor, currentDoctorId, setCurrentDoctorId, currentPatient, currentPatientId, setCurrentPatientId,
+    doctors, setDoctors, patients, appointments, activeQueue, completedAppointments, prescriptions, followUps, messages, conversations,
+    searchQuery, setSearchQuery, repeatPrescriptionData, setRepeatPrescriptionData, loading, error, retryFetch: syncClinicData,
+    addAppointment, updateAppointmentStatus, cancelAppointment, addPrescription, addFollowUp, updateFollowUpStatus,
+    addPatient, addDoctor, updateDoctorDutyStatus, sendMessage, resetToDemoData, importJsonData, exportJsonData
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 };
 
 export const useApp = () => {
-  const context = useContext(AppContext);
-  if (!context) {
-    throw new Error('useApp must be used within an AppProvider');
-  }
-  return context;
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used within an AppProvider');
+  return ctx;
 };
