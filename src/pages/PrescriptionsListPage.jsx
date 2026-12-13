@@ -1,19 +1,51 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext.jsx';
 
 export function PrescriptionsListPage() {
   const { prescriptions } = useApp();
   const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState('date-desc');
 
-  const filtered = prescriptions.filter((rx) => {
-    const q = search.toLowerCase();
+  const handleSearchChange = useCallback((e) => {
+    setSearch(e.target.value);
+  }, []);
+
+  const handleSortChange = useCallback((e) => {
+    setSortBy(e.target.value);
+  }, []);
+
+  const matchesSearch = useCallback((rx, query) => {
+    if (!query) return true;
     return (
-      rx.patientName.toLowerCase().includes(q) ||
-      (rx.doctorName && rx.doctorName.toLowerCase().includes(q)) ||
-      (rx.diagnosis && rx.diagnosis.toLowerCase().includes(q))
+      (rx.patientName && rx.patientName.toLowerCase().includes(query)) ||
+      (rx.doctorName && rx.doctorName.toLowerCase().includes(query)) ||
+      (rx.diagnosis && rx.diagnosis.toLowerCase().includes(query))
     );
-  });
+  }, []);
+
+  const comparePrescriptions = useCallback((a, b) => {
+    switch (sortBy) {
+      case 'date-asc':
+        return (a.date || '').localeCompare(b.date || '');
+      case 'patient-asc':
+        return (a.patientName || '').localeCompare(b.patientName || '');
+      case 'patient-desc':
+        return (b.patientName || '').localeCompare(a.patientName || '');
+      case 'doctor-asc':
+        return (a.doctorName || '').localeCompare(b.doctorName || '');
+      case 'date-desc':
+      default:
+        return (b.date || '').localeCompare(a.date || '');
+    }
+  }, [sortBy]);
+
+  const filtered = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return prescriptions
+      .filter((rx) => matchesSearch(rx, query))
+      .sort(comparePrescriptions);
+  }, [prescriptions, search, matchesSearch, comparePrescriptions]);
 
   return (
     <div className="space-y-6">
@@ -31,15 +63,27 @@ export function PrescriptionsListPage() {
         </Link>
       </div>
 
-      {/* Search Input */}
-      <div className="bg-white p-4 rounded-xl border border-gray-100 shadow-sm flex items-center">
+      {/* Search & Sort Controls */}
+      <div className="bg-white p-4 rounded-xl border border-gray-100 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
         <input
           type="text"
           placeholder="Search by patient name, doctor, or diagnosis..."
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={handleSearchChange}
           className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
         />
+        <select
+          aria-label="Sort prescriptions"
+          value={sortBy}
+          onChange={handleSortChange}
+          className="border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white text-gray-700 focus:ring-2 focus:ring-blue-500 shrink-0"
+        >
+          <option value="date-desc">Date (Newest first)</option>
+          <option value="date-asc">Date (Oldest first)</option>
+          <option value="patient-asc">Patient (A-Z)</option>
+          <option value="patient-desc">Patient (Z-A)</option>
+          <option value="doctor-asc">Doctor (A-Z)</option>
+        </select>
       </div>
 
       {/* Prescriptions Table */}

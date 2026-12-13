@@ -1,19 +1,54 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext.jsx';
 
 export function PatientsPage() {
   const { patients } = useApp();
   const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState('name-asc');
 
-  const filteredPatients = patients.filter((patient) => {
-    const q = search.toLowerCase();
+  const handleSearchChange = useCallback((e) => {
+    setSearch(e.target.value);
+  }, []);
+
+  const handleSortChange = useCallback((e) => {
+    setSortBy(e.target.value);
+  }, []);
+
+  const matchesPatient = useCallback((patient, query) => {
+    if (!query) return true;
+    const conditionsText = Array.isArray(patient.conditions)
+      ? patient.conditions.join(' ').toLowerCase()
+      : '';
     return (
-      patient.name.toLowerCase().includes(q) ||
-      (patient.contact && patient.contact.toLowerCase().includes(q)) ||
-      (patient.medicalHistory && patient.medicalHistory.toLowerCase().includes(q))
+      (patient.name && patient.name.toLowerCase().includes(query)) ||
+      (patient.contact && patient.contact.toLowerCase().includes(query)) ||
+      (patient.email && patient.email.toLowerCase().includes(query)) ||
+      (patient.medicalHistory && patient.medicalHistory.toLowerCase().includes(query)) ||
+      conditionsText.includes(query)
     );
-  });
+  }, []);
+
+  const comparePatients = useCallback((a, b) => {
+    switch (sortBy) {
+      case 'name-desc':
+        return (b.name || '').localeCompare(a.name || '');
+      case 'age-asc':
+        return (Number(a.age) || 0) - (Number(b.age) || 0);
+      case 'age-desc':
+        return (Number(b.age) || 0) - (Number(a.age) || 0);
+      case 'name-asc':
+      default:
+        return (a.name || '').localeCompare(b.name || '');
+    }
+  }, [sortBy]);
+
+  const filteredPatients = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return patients
+      .filter((patient) => matchesPatient(patient, query))
+      .sort(comparePatients);
+  }, [patients, search, matchesPatient, comparePatients]);
 
   return (
     <div className="space-y-6">
@@ -31,15 +66,26 @@ export function PatientsPage() {
         </Link>
       </div>
 
-      {/* Search Input */}
-      <div className="bg-white p-4 rounded-xl border border-gray-100 shadow-sm flex items-center">
+      {/* Search & Sort Controls */}
+      <div className="bg-white p-4 rounded-xl border border-gray-100 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
         <input
           type="text"
           placeholder="Search patient by name, phone or medical condition..."
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={handleSearchChange}
           className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
         />
+        <select
+          aria-label="Sort patients"
+          value={sortBy}
+          onChange={handleSortChange}
+          className="border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white text-gray-700 focus:ring-2 focus:ring-blue-500 shrink-0"
+        >
+          <option value="name-asc">Name (A-Z)</option>
+          <option value="name-desc">Name (Z-A)</option>
+          <option value="age-asc">Age (Youngest first)</option>
+          <option value="age-desc">Age (Oldest first)</option>
+        </select>
       </div>
 
       {/* Patient Table */}
@@ -78,7 +124,10 @@ export function PatientsPage() {
                       </span>
                     </td>
                     <td className="p-3 text-gray-600 max-w-xs truncate">
-                      {patient.medicalHistory || 'None'}
+                      {patient.medicalHistory ||
+                        (Array.isArray(patient.conditions) && patient.conditions.length > 0
+                          ? patient.conditions.join(', ')
+                          : 'None')}
                     </td>
                     <td className="p-3 text-right space-x-2">
                       <Link
