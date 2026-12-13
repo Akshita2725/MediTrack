@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext.jsx';
 
@@ -10,6 +10,18 @@ export function DashboardPage() {
   const totalDoctors = doctors.length;
   const totalPatients = patients.length;
   const inQueue = activeQueue.length;
+
+  const displayedQueue = useMemo(() => activeQueue.slice(0, 6), [activeQueue]);
+
+  const handleCompleteAppointment = useCallback(
+    (id) => updateAppointmentStatus(id, 'Completed'),
+    [updateAppointmentStatus]
+  );
+
+  const handleCancelAppointment = useCallback(
+    (id) => updateAppointmentStatus(id, 'Cancelled'),
+    [updateAppointmentStatus]
+  );
 
   return (
     <div className="space-y-6">
@@ -90,7 +102,7 @@ export function DashboardPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {activeQueue.slice(0, 6).map((apt) => (
+                {displayedQueue.map((apt) => (
                   <tr key={apt.id} className="hover:bg-gray-50">
                     <td className="p-3 font-semibold text-blue-600">#{apt.queueNumber}</td>
                     <td className="p-3 font-medium text-gray-900">{apt.patientName}</td>
@@ -110,13 +122,13 @@ export function DashboardPage() {
                     </td>
                     <td className="p-3 text-right space-x-2">
                       <button
-                        onClick={() => updateAppointmentStatus(apt.id, 'Completed')}
+                        onClick={() => handleCompleteAppointment(apt.id)}
                         className="bg-green-600 hover:bg-green-700 text-white text-xs px-2.5 py-1.5 rounded transition"
                       >
                         Complete
                       </button>
                       <button
-                        onClick={() => updateAppointmentStatus(apt.id, 'Cancelled')}
+                        onClick={() => handleCancelAppointment(apt.id)}
                         className="bg-gray-200 hover:bg-gray-300 text-gray-700 text-xs px-2.5 py-1.5 rounded transition"
                       >
                         Cancel

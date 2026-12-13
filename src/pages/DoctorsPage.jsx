@@ -1,51 +1,111 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext.jsx';
+import { useDebounce } from '../hooks/useDebounce.js';
+
+// Helper to safely format availability object or string without React child crash
+const formatAvailability = (avail) => {
+  if (!avail) return '09:00 AM - 04:00 PM (Mon - Fri)';
+  if (typeof avail === 'string') return avail;
+  const hours = avail.hours || '09:00 AM - 04:00 PM';
+  const days = Array.isArray(avail.days) ? avail.days.join(', ') : (avail.days || 'Mon - Fri');
+  return `${hours} • ${days}`;
+};
+
+// Helper to get doctor duty status with sensible initial defaults
+const getDutyStatus = (doc) => {
+  if (doc.dutyStatus) return doc.dutyStatus;
+  const num = parseInt(doc.id?.replace(/\D/g, '') || '1', 10);
+  if (num % 3 === 0) return 'In Consultation';
+  if (num % 5 === 0) return 'Off Duty';
+  return 'On Duty';
+};
 
 export function DoctorsPage() {
   const { doctors, activeQueue, updateDoctorDutyStatus } = useApp();
   const [search, setSearch] = useState('');
   const [dutyFilter, setDutyFilter] = useState('All');
   const [specialtyFilter, setSpecialtyFilter] = useState('All');
+  const [sortBy, setSortBy] = useState('default');
 
-  // Helper to safely format availability object or string without React child crash
-  const formatAvailability = (avail) => {
-    if (!avail) return '09:00 AM - 04:00 PM (Mon - Fri)';
-    if (typeof avail === 'string') return avail;
-    const hours = avail.hours || '09:00 AM - 04:00 PM';
-    const days = Array.isArray(avail.days) ? avail.days.join(', ') : (avail.days || 'Mon - Fri');
-    return `${hours} • ${days}`;
-  };
-
-  // Helper to get doctor duty status with sensible initial defaults
-  const getDutyStatus = (doc) => {
-    if (doc.dutyStatus) return doc.dutyStatus;
-    const num = parseInt(doc.id?.replace(/\D/g, '') || '1', 10);
-    if (num % 3 === 0) return 'In Consultation';
-    if (num % 5 === 0) return 'Off Duty';
-    return 'On Duty';
-  };
+  const debouncedSearch = useDebounce(search, 400);
 
   // Collect unique specialties
-  const specialties = ['All', ...new Set(doctors.map((d) => d.specialty).filter(Boolean))];
+  const specialties = useMemo(
+    () => ['All', ...new Set(doctors.map((d) => d.specialty).filter(Boolean))],
+    [doctors]
+  );
 
   // Counts for summary bar
-  const onDutyCount = doctors.filter((d) => getDutyStatus(d) === 'On Duty').length;
-  const inConsultCount = doctors.filter((d) => getDutyStatus(d) === 'In Consultation').length;
-  const offDutyCount = doctors.filter((d) => getDutyStatus(d) === 'Off Duty').length;
+  const { onDutyCount, inConsultCount, offDutyCount } = useMemo(() => {
+    let onDuty = 0;
+    let inConsult = 0;
+    let offDuty = 0;
+    doctors.forEach((d) => {
+      const s = getDutyStatus(d);
+      if (s === 'On Duty') onDuty += 1;
+      else if (s === 'In Consultation') inConsult += 1;
+      else if (s === 'Off Duty') offDuty += 1;
+    });
+    return { onDutyCount: onDuty, inConsultCount: inConsult, offDutyCount: offDuty };
+  }, [doctors]);
 
-  const filteredDoctors = doctors.filter((doc) => {
-    const status = getDutyStatus(doc);
-    const matchesDuty = dutyFilter === 'All' || status === dutyFilter;
-    const matchesSpec = specialtyFilter === 'All' || doc.specialty === specialtyFilter;
-    const q = search.toLowerCase();
-    const matchesSearch =
-      doc.name.toLowerCase().includes(q) ||
-      doc.specialty.toLowerCase().includes(q) ||
-      (doc.clinicAddress && doc.clinicAddress.toLowerCase().includes(q));
+  const handleResetFilters = useCallback(() => {
+    setSearch('');
+    setDutyFilter('All');
+    setSpecialtyFilter('All');
+    setSortBy('default');
+  }, []);
 
-    return matchesDuty && matchesSpec && matchesSearch;
-  });
+  const handleDutyStatusChange = useCallback(
+    (docId, newStatus) => {
+      if (updateDoctorDutyStatus) {
+        updateDoctorDutyStatus(docId, newStatus);
+      }
+    },
+    [updateDoctorDutyStatus]
+  );
+
+  const hasActiveFilters =
+    search.trim() !== '' ||
+    dutyFilter !== 'All' ||
+    specialtyFilter !== 'All' ||
+    sortBy !== 'default';
+
+  const filteredDoctors = useMemo(() => {
+    const q = (search.trim() === '' ? '' : debouncedSearch).trim().toLowerCase();
+
+    const filtered = doctors.filter((doc) => {
+      const status = getDutyStatus(doc);
+      const matchesDuty = dutyFilter === 'All' || status === dutyFilter;
+      const matchesSpec = specialtyFilter === 'All' || doc.specialty === specialtyFilter;
+      if (!matchesDuty || !matchesSpec) return false;
+      if (!q) return true;
+
+      return (
+        doc.name.toLowerCase().includes(q) ||
+        doc.specialty.toLowerCase().includes(q) ||
+        (doc.clinicAddress && doc.clinicAddress.toLowerCase().includes(q))
+      );
+    });
+
+    if (sortBy === 'default') return filtered;
+
+    return [...filtered].sort((a, b) => {
+      switch (sortBy) {
+        case 'name-asc':
+          return a.name.localeCompare(b.name);
+        case 'fee-asc':
+          return (a.consultationFee || a.fee || 50) - (b.consultationFee || b.fee || 50);
+        case 'fee-desc':
+          return (b.consultationFee || b.fee || 50) - (a.consultationFee || a.fee || 50);
+        case 'exp-desc':
+          return (b.experienceYears || 0) - (a.experienceYears || 0);
+        default:
+          return 0;
+      }
+    });
+  }, [doctors, dutyFilter, specialtyFilter, debouncedSearch, sortBy]);
 
   return (
     <div className="space-y-6">
@@ -66,6 +126,7 @@ export function DoctorsPage() {
       {/* Duty Roster Quick Summary Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <button
+          type="button"
           onClick={() => setDutyFilter('All')}
           className={`p-3 rounded-xl border text-left transition ${
             dutyFilter === 'All' ? 'bg-blue-50 border-blue-300' : 'bg-white border-gray-100 hover:bg-gray-50'
@@ -76,6 +137,7 @@ export function DoctorsPage() {
         </button>
 
         <button
+          type="button"
           onClick={() => setDutyFilter('On Duty')}
           className={`p-3 rounded-xl border text-left transition ${
             dutyFilter === 'On Duty' ? 'bg-green-50 border-green-300' : 'bg-white border-gray-100 hover:bg-gray-50'
@@ -86,6 +148,7 @@ export function DoctorsPage() {
         </button>
 
         <button
+          type="button"
           onClick={() => setDutyFilter('In Consultation')}
           className={`p-3 rounded-xl border text-left transition ${
             dutyFilter === 'In Consultation' ? 'bg-amber-50 border-amber-300' : 'bg-white border-gray-100 hover:bg-gray-50'
@@ -96,6 +159,7 @@ export function DoctorsPage() {
         </button>
 
         <button
+          type="button"
           onClick={() => setDutyFilter('Off Duty')}
           className={`p-3 rounded-xl border text-left transition ${
             dutyFilter === 'Off Duty' ? 'bg-gray-100 border-gray-300' : 'bg-white border-gray-100 hover:bg-gray-50'
@@ -106,20 +170,49 @@ export function DoctorsPage() {
         </button>
       </div>
 
-      {/* Search and Specialty Filter Bar */}
-      <div className="bg-white p-4 rounded-xl border border-gray-100 shadow-sm flex flex-col sm:flex-row gap-3 items-center justify-between">
-        <input
-          type="text"
-          placeholder="Search by doctor name, specialty, room..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="w-full sm:w-72 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
-        />
+      {/* Search, Specialty Filter & Sort Bar */}
+      <div className="bg-white p-4 rounded-xl border border-gray-100 shadow-sm space-y-3">
+        <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+          <input
+            type="text"
+            aria-label="Search doctors"
+            placeholder="Search by doctor name, specialty, room..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full sm:w-80 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
 
-        <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Sort doctors"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              className="border border-gray-300 rounded-lg px-3 py-2 text-xs font-medium bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="default">Sort: Default</option>
+              <option value="name-asc">Sort: Name (A–Z)</option>
+              <option value="fee-asc">Sort: Fee (Low–High)</option>
+              <option value="fee-desc">Sort: Fee (High–Low)</option>
+              <option value="exp-desc">Sort: Experience</option>
+            </select>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="px-3 py-2 text-xs font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg transition"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2 w-full">
           {specialties.map((spec) => (
             <button
               key={spec}
+              type="button"
               onClick={() => setSpecialtyFilter(spec)}
               className={`px-3 py-1.5 text-xs rounded-lg font-medium transition ${
                 specialtyFilter === spec
@@ -138,11 +231,8 @@ export function DoctorsPage() {
         <div className="bg-white p-8 rounded-xl border border-gray-100 text-center text-gray-500">
           <p>No doctors found matching the selected filters.</p>
           <button
-            onClick={() => {
-              setSearch('');
-              setDutyFilter('All');
-              setSpecialtyFilter('All');
-            }}
+            type="button"
+            onClick={handleResetFilters}
             className="text-blue-600 text-sm font-semibold hover:underline mt-2 inline-block"
           >
             Clear all filters
@@ -194,12 +284,9 @@ export function DoctorsPage() {
                     <div className="flex justify-between items-center">
                       <span className="text-gray-500 font-medium">Duty Status:</span>
                       <select
+                        aria-label={`Duty status for ${doc.name}`}
                         value={status}
-                        onChange={(e) => {
-                          if (updateDoctorDutyStatus) {
-                            updateDoctorDutyStatus(doc.id, e.target.value);
-                          }
-                        }}
+                        onChange={(e) => handleDutyStatusChange(doc.id, e.target.value)}
                         className={`text-xs font-semibold rounded px-2 py-1 border bg-white cursor-pointer ${
                           status === 'On Duty'
                             ? 'text-green-700 border-green-200'
